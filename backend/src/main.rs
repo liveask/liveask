@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// the nested async + tracing futures exceed the default limit of 128 on newer compilers
+#![recursion_limit = "256"]
 
 mod app;
 mod auth;

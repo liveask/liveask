@@ -51,18 +51,17 @@ impl Component for EventMeta {
         match msg {
             Msg::EditClick => {
                 self.show_meta_popup = true;
-                true
             }
             Msg::EditColorClick => {
                 self.show_color_edit = true;
-                true
             }
             Msg::ClosePopup => {
                 self.show_meta_popup = false;
                 self.show_color_edit = false;
-                true
             }
         }
+
+        true
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
