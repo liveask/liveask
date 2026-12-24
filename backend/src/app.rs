@@ -547,9 +547,6 @@ impl App {
             shared::SubscriptionCheckout::CheckoutId(checkout) => {
                 self.payment.subscription_checkout(checkout).await?
             }
-            shared::SubscriptionCheckout::CustomerEmail(email) => {
-                self.payment.subscription_customer_by_email(&email).await?
-            }
         };
 
         tracing::info!(customer, "customer id retrieved");

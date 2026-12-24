@@ -202,8 +202,7 @@ pub async fn mod_edit_event(
     Ok(Json(app.mod_edit_event(id, secret, payload).await?))
 }
 
-// skip(payload): SubscriptionCheckout can carry the customer's email (PII); keep it off
-// the span so it never reaches logs/Sentry
+// skip(payload): the checkout id grants access to the customer's billing portal
 #[instrument(skip(app, payload))]
 pub async fn subscription_handler(
     State(app): State<SharedApp>,
