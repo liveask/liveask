@@ -28,15 +28,15 @@ impl Component for Home {
         match msg {
             Msg::CreateEvent => {
                 ctx.link().navigator().unwrap_throw().push(&Route::NewEvent);
-                false
             }
             Msg::Example => {
                 ctx.link().navigator().unwrap_throw().push(&Route::Event {
                     id: "eventexample".into(),
                 });
-                false
             }
         }
+
+        false
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {

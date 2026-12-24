@@ -31,13 +31,13 @@ impl Component for EventContext {
         match msg {
             Msg::EditClick => {
                 self.show_popup = true;
-                true
             }
             Msg::ClosePopup => {
                 self.show_popup = false;
-                true
             }
         }
+
+        true
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
