@@ -12,16 +12,6 @@ struct QueryParams {
     pub customer_email: Option<String>,
 }
 
-impl QueryParams {
-    fn into_checkout(self) -> Option<SubscriptionCheckout> {
-        if let Some(id) = self.checkout {
-            Some(SubscriptionCheckout::CheckoutId(id))
-        } else {
-            self.customer_email.map(SubscriptionCheckout::CustomerEmail)
-        }
-    }
-}
-
 #[function_component]
 pub fn Subscribe() -> Html {
     let location = use_location();
@@ -30,7 +20,10 @@ pub fn Subscribe() -> Html {
         .and_then(|loc| loc.query::<QueryParams>().ok())
         .unwrap_or_default();
 
-    let checkout = params.into_checkout();
+    // Stripe sends existing subscribers back with their email; it proves nothing, so only
+    // use it to pick the message
+    let returning_subscriber = params.customer_email.is_some();
+    let checkout = params.checkout.map(SubscriptionCheckout::CheckoutId);
 
     // State for subscription URL response
     let url_response: UseStateHandle<Option<Result<SubscriptionUrlResponse, String>>> =
@@ -58,6 +51,30 @@ pub fn Subscribe() -> Html {
             }
         }
     });
+
+    if checkout.is_none() && returning_subscriber {
+        let portal_url = url_response
+            .as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .and_then(|res| res.portal_url.clone());
+
+        return html! {
+            <div class="subscribe-success">
+                <div class="title">{"You already have a subscription"}</div>
+                <div class="instructions">
+                    {"Use the URL you saved when subscribing to create premium events. "}
+                    {"If you lost it, please "}
+                    <a href="mailto:mail@live-ask.com">{"contact us"}</a>
+                    {" from your subscription email address."}
+                </div>
+                if let Some(portal_url) = portal_url {
+                    <a href={portal_url}>
+                        <button class="button-red">{"Manage Subscription"}</button>
+                    </a>
+                }
+            </div>
+        };
+    }
 
     if checkout.is_none() {
         return match &*url_response {

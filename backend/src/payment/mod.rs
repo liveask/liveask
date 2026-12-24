@@ -6,8 +6,8 @@ use stripe::{
     BillingPortalSession, CheckoutSession, CheckoutSessionId, CheckoutSessionMode,
     CheckoutSessionPaymentStatus, CheckoutSessionStatus, Client, CreateBillingPortalSession,
     CreateCheckoutSession, CreateCheckoutSessionLineItems, CreateCheckoutSessionPaymentIntentData,
-    Customer, CustomerId, ListCustomers, ListPaymentLinks, ListProducts, ListSubscriptions,
-    PaymentLink, Subscription, SubscriptionStatus,
+    Customer, CustomerId, ListPaymentLinks, ListProducts, ListSubscriptions, PaymentLink,
+    Subscription, SubscriptionStatus,
 };
 use tracing::instrument;
 
@@ -176,42 +176,7 @@ impl Payment {
         Ok(session.url)
     }
 
-    fn checkout_email(sess: &CheckoutSession) -> Option<&str> {
-        sess.customer_details
-            .as_ref()
-            .and_then(|details| details.email.as_deref())
-            .or(sess.customer_email.as_deref())
-    }
-
-    #[instrument(skip(self, email))]
-    async fn active_customer_by_email(&self, email: &str) -> PaymentResult<Option<String>> {
-        let params = ListCustomers {
-            email: Some(email),
-            limit: Some(100),
-            ..Default::default()
-        };
-
-        for customer in Customer::list(&self.client, &params).await?.data {
-            let customer_id = customer.id.to_string();
-
-            if self.verify_customer(customer_id.as_str()).await.is_ok() {
-                return Ok(Some(customer_id));
-            }
-        }
-
-        Ok(None)
-    }
-
-    #[instrument(skip(self, email))]
-    pub async fn subscription_customer_by_email(&self, email: &str) -> PaymentResult<String> {
-        self.active_customer_by_email(email).await?.ok_or_else(|| {
-            PaymentError::Generic(String::from(
-                "no active subscription customer found for email",
-            ))
-        })
-    }
-
-    #[instrument(skip(self))]
+    #[instrument(skip(self, checkout))]
     pub async fn subscription_checkout(&self, checkout: String) -> PaymentResult<String> {
         let sess = CheckoutSessionId::from_str(checkout.as_str())?;
 
@@ -220,7 +185,6 @@ impl Payment {
         tracing::info!(
             has_customer = %sess.customer.is_some(),
             has_subscription = %sess.subscription.is_some(),
-            has_checkout_email = %Self::checkout_email(&sess).is_some(),
             status = ?sess.status,
             payment_status = ?sess.payment_status,
             "subscription checkout session retrieved"
@@ -237,16 +201,7 @@ impl Payment {
             return Ok(subscription.customer.id().to_string());
         }
 
-        if let Some(email) = Self::checkout_email(&sess) {
-            tracing::info!(
-                "checkout session missing customer; looking up existing customer by email"
-            );
-
-            if let Some(customer_id) = self.active_customer_by_email(email).await? {
-                return Ok(customer_id);
-            }
-        }
-
+        // never fall back to an email lookup: anyone can enter someone else's email at checkout
         Err(PaymentError::Generic(String::from("no customer found")))
     }
 
@@ -262,7 +217,6 @@ impl Payment {
         tracing::info!("verify_customer");
         let id = CustomerId::from_str(customer_id)?;
         let customer = Customer::retrieve(&self.client, &id, &["subscriptions"]).await?;
-        tracing::info!("customer: {customer:?}");
 
         // async-stripe 0.41 models `customer.subscriptions` as Option; absent means no subs.
         let Some(subscriptions) = customer.subscriptions else {
@@ -355,10 +309,7 @@ impl Payment {
 #[cfg(test)]
 mod tests {
     use super::Payment;
-    use stripe::{
-        CheckoutSession, CheckoutSessionPaymentStatus, CheckoutSessionStatus,
-        PaymentPagesCheckoutSessionCustomerDetails,
-    };
+    use stripe::{CheckoutSession, CheckoutSessionPaymentStatus, CheckoutSessionStatus};
 
     fn session(
         status: Option<CheckoutSessionStatus>,
@@ -372,32 +323,16 @@ mod tests {
     }
 
     #[test]
-    fn checkout_email_prefers_customer_details() {
-        let session = CheckoutSession {
-            customer_details: Some(PaymentPagesCheckoutSessionCustomerDetails {
-                email: Some(String::from("details@example.com")),
-                ..Default::default()
-            }),
-            customer_email: Some(String::from("fallback@example.com")),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            Payment::checkout_email(&session),
-            Some("details@example.com")
-        );
-    }
-
-    #[test]
-    fn checkout_email_falls_back_to_customer_email() {
-        let session = CheckoutSession {
-            customer_email: Some(String::from("fallback@example.com")),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            Payment::checkout_email(&session),
-            Some("fallback@example.com")
+    fn subscription_payload_accepts_only_checkout_id() {
+        assert!(matches!(
+            serde_json::from_str(r#"{"checkout_id":"cs_test_1"}"#),
+            Ok(shared::SubscriptionCheckout::CheckoutId(id)) if id == "cs_test_1"
+        ));
+        assert!(
+            serde_json::from_str::<shared::SubscriptionCheckout>(
+                r#"{"customer_email":"victim@example.com"}"#
+            )
+            .is_err()
         );
     }
 

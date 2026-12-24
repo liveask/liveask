@@ -424,7 +424,6 @@ pub struct ModEvent {
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionCheckout {
     CheckoutId(String),
-    CustomerEmail(String),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Eq, PartialEq)]
