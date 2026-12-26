@@ -18,6 +18,9 @@ pub enum InternalError {
     #[error("Invalid Login Error")]
     InvalidLogin,
 
+    #[error("Invalid Email Error")]
+    InvalidEmail,
+
     #[error("Accessing Deleted Event: {0}")]
     AccessingDeletedEvent(String),
 
@@ -107,7 +110,9 @@ impl IntoResponse for InternalError {
                 (StatusCode::BAD_REQUEST, "").into_response()
             }
 
-            Self::DuplicateQuestion => (StatusCode::BAD_REQUEST, "").into_response(),
+            Self::DuplicateQuestion | Self::InvalidEmail => {
+                (StatusCode::BAD_REQUEST, "").into_response()
+            }
 
             Self::Payment(e) => {
                 tracing::error!("payment error: {e}");

@@ -12,3 +12,8 @@ pub fn timestamp_now() -> i64 {
 pub fn pwd_fingerprint(pwd: &str) -> String {
     hex::encode(Sha256::digest(pwd.as_bytes()))
 }
+
+/// Lets us track an email without storing it in plain text. Case is ignored.
+pub fn email_fingerprint(email: &str) -> String {
+    hex::encode(Sha256::digest(email.to_lowercase().as_bytes()))
+}

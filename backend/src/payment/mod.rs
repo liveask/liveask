@@ -6,8 +6,8 @@ use stripe::{
     BillingPortalSession, CheckoutSession, CheckoutSessionId, CheckoutSessionMode,
     CheckoutSessionPaymentStatus, CheckoutSessionStatus, Client, CreateBillingPortalSession,
     CreateCheckoutSession, CreateCheckoutSessionLineItems, CreateCheckoutSessionPaymentIntentData,
-    Customer, CustomerId, ListPaymentLinks, ListProducts, ListSubscriptions, PaymentLink,
-    Subscription, SubscriptionStatus,
+    Customer, CustomerId, ListCustomers, ListPaymentLinks, ListProducts, ListSubscriptions,
+    PaymentLink, Subscription, SubscriptionStatus,
 };
 use tracing::instrument;
 
@@ -31,6 +31,16 @@ impl Default for Payment {
             price: None,
             subscription_url: None,
             portal_login_url: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Payment {
+    pub fn with_url(url: &str) -> Self {
+        Self {
+            client: Client::from_url(url, "sk_test"),
+            ..Self::default()
         }
     }
 }
@@ -212,7 +222,39 @@ impl Payment {
         Ok(customer.email)
     }
 
-    #[instrument(skip(self))]
+    /// Id and stored email of the subscribed customer using `email`.
+    ///
+    /// An email proves nothing: only send the result to the stored address, never return it
+    /// to a caller.
+    #[instrument(skip_all)]
+    pub async fn active_customer_by_email(
+        &self,
+        email: &str,
+    ) -> PaymentResult<Option<(String, String)>> {
+        let params = ListCustomers {
+            email: Some(email),
+            limit: Some(100),
+            ..Default::default()
+        };
+
+        for customer in Customer::list(&self.client, &params).await?.data {
+            let Some(stored_email) = customer.email else {
+                continue;
+            };
+
+            let id = customer.id.to_string();
+
+            match self.verify_customer(&id).await {
+                Ok(_) => return Ok(Some((id, stored_email))),
+                Err(PaymentError::Generic(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+
+        Ok(None)
+    }
+
+    #[instrument(skip(self, customer_id))]
     pub async fn verify_customer(&self, customer_id: &str) -> PaymentResult<String> {
         tracing::info!("verify_customer");
         let id = CustomerId::from_str(customer_id)?;
