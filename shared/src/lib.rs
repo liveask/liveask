@@ -427,6 +427,11 @@ pub enum SubscriptionCheckout {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Eq, PartialEq)]
+pub struct SubscriptionRecover {
+    pub email: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Eq, PartialEq)]
 pub struct SubscriptionResponse {
     pub customer: String,
     pub email: Option<String>,

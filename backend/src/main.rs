@@ -12,6 +12,7 @@ mod handle;
 mod mail;
 mod payment;
 mod pubsub;
+mod rate_limit;
 mod redis_pool;
 mod ses;
 mod signals;
@@ -71,6 +72,7 @@ use crate::{
     handle::{push_handler, subscription_handler, subscription_url_handler},
     payment::Payment,
     pubsub::PubSubRedis,
+    rate_limit::RedisRateLimiter,
     redis_pool::{create_pool, ping_test_redis},
     tracking::Tracking,
     viewers::RedisViewers,
@@ -283,13 +285,15 @@ async fn setup_app(
     let payment = payment().await?;
 
     let pubsub = Arc::new(PubSubRedis::new(redis_pool.clone(), redis_url.to_string()));
-    let viewers = Arc::new(RedisViewers::new(redis_pool));
+    let viewers = Arc::new(RedisViewers::new(redis_pool.clone()));
+    let rate_limiter = Arc::new(RedisRateLimiter::new(redis_pool));
 
     let eventsdb = Arc::new(DynamoEventsDB::new(dynamo_client().await?, use_local_db()).await?);
     let app = Arc::new(App::new(
         eventsdb,
         Arc::<PubSubRedis>::clone(&pubsub),
         viewers,
+        rate_limiter,
         payment,
         tracking,
         base_url,
@@ -388,6 +392,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/push/:id", get(push_handler))
         .route("/api/subscription", post(subscription_handler))
         .route("/api/subscription/url", get(subscription_url_handler))
+        .route("/api/subscription/recover", post(handle::subscription_recover_handler))
         .nest("/api/event", event_routes)
         .nest("/api/mod/event", mod_routes)
         .nest("/api/admin", admin_routes)

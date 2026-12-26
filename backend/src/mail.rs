@@ -9,6 +9,8 @@ use crate::{aws_ses_client, ses};
 pub struct MailConfig;
 
 const MAIL_TEMPLATE: &str = include_str!("../mail_template.html.hbs");
+const RECOVER_TEMPLATE: &str = include_str!("../recover_template.html.hbs");
+const SENDER: &str = "mail@live-ask.com";
 
 impl MailConfig {
     pub const fn new() -> Self {
@@ -46,16 +48,34 @@ impl MailConfig {
         let content = Self::create_mail(&event_name, &public_link, &mod_link)?;
 
         let client = aws_ses_client().await?;
-        let response = ses::send_message(
+        let response =
+            ses::send_message(&client, &[receiver], "New Event Created", &content, SENDER).await?;
+
+        tracing::info!("mail sent response: {:?}", response);
+
+        Ok(())
+    }
+    // skip_all: receiver and link must stay out of logs
+    #[instrument(skip_all)]
+    pub async fn send_recover_mail(
+        &self,
+        receiver: String,
+        link: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let content = Handlebars::new()
+            .render_template(RECOVER_TEMPLATE, &HashMap::from([("link", link)]))?;
+
+        let client = aws_ses_client().await?;
+        ses::send_message(
             &client,
             &[receiver],
-            "New Event Created",
+            "Your Live-Ask subscription link",
             &content,
-            "mail@live-ask.com",
+            SENDER,
         )
         .await?;
 
-        tracing::info!("mail sent response: {:?}", response);
+        tracing::info!("recover mail sent");
 
         Ok(())
     }

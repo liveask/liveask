@@ -8,6 +8,7 @@ use shared::{
 };
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -29,8 +30,9 @@ use crate::{
     mail::MailConfig,
     payment::Payment,
     pubsub::{PubSubPublish, PubSubReceiver},
+    rate_limit::RateLimiter,
     tracking::{EditEvent, Tracking},
-    utils::timestamp_now,
+    utils::{email_fingerprint, timestamp_now},
     viewers::Viewers,
 };
 
@@ -50,6 +52,7 @@ pub struct App {
     shutdown: Arc<AtomicBool>,
     pubsub_publish: Arc<dyn PubSubPublish>,
     viewers: Arc<dyn Viewers>,
+    rate_limiter: Arc<dyn RateLimiter>,
     payment: Arc<Payment>,
     tracking: Tracking,
     base_url: String,
@@ -59,6 +62,11 @@ pub struct App {
 
 static NEXT_USER_ID: AtomicUsize = AtomicUsize::new(1);
 
+const RECOVER_LIMIT_IP: i64 = 10;
+const RECOVER_WINDOW_IP: usize = 60 * 60;
+const RECOVER_LIMIT_EMAIL: i64 = 3;
+const RECOVER_WINDOW_EMAIL: usize = 60 * 60 * 24;
+
 type OutBoundChannel =
     mpsc::UnboundedSender<std::result::Result<axum::extract::ws::Message, axum::Error>>;
 
@@ -67,6 +75,7 @@ impl App {
         eventsdb: Arc<dyn EventsDB>,
         pubsub_publish: Arc<dyn PubSubPublish>,
         viewers: Arc<dyn Viewers>,
+        rate_limiter: Arc<dyn RateLimiter>,
         payment: Arc<Payment>,
         tracking: Tracking,
         base_url: String,
@@ -82,6 +91,7 @@ impl App {
             mail_config,
             payment,
             viewers,
+            rate_limiter,
             tracking,
             shutdown: Arc::new(AtomicBool::new(false)),
         }
@@ -572,6 +582,81 @@ impl App {
             email,
             portal_url,
         })
+    }
+
+    /// Mails the subscription link to its owner. Runs in the background and reports nothing,
+    /// so neither response nor timing reveals who is subscribed.
+    pub fn recover_subscription(&self, email: &str, ip: Option<IpAddr>) -> Result<()> {
+        let email = email.trim().to_string();
+
+        if email.is_empty() || shared::CreateEventValidation::check_email(&email).is_some() {
+            return Err(InternalError::InvalidEmail);
+        }
+
+        let app = self.clone();
+
+        tokio::spawn(async move {
+            match app.subscription_link(&email, ip).await {
+                Ok(Some((receiver, link))) => {
+                    if let Err(e) = app.mail_config.send_recover_mail(receiver, &link).await {
+                        tracing::error!("recover mail send error: {e}");
+                    }
+                }
+                Ok(None) => tracing::info!("recover mail not sent"),
+                // stripe errors can quote the email
+                Err(e) => tracing::error!(
+                    "recover lookup error: {}",
+                    e.to_string().replace(&email, "<email>")
+                ),
+            }
+        });
+
+        Ok(())
+    }
+
+    /// Receiver and link to send for `email`; `None` if not subscribed or rate limited.
+    async fn subscription_link(
+        &self,
+        email: &str,
+        ip: Option<IpAddr>,
+    ) -> Result<Option<(String, String)>> {
+        if let Some(ip) = ip
+            && !self
+                .rate_limiter
+                .allow(
+                    &format!("recover/ip/{ip}"),
+                    RECOVER_LIMIT_IP,
+                    RECOVER_WINDOW_IP,
+                )
+                .await
+        {
+            tracing::warn!("recover: ip rate limited");
+            return Ok(None);
+        }
+
+        if !self
+            .rate_limiter
+            .allow(
+                &format!("recover/email/{}", email_fingerprint(email)),
+                RECOVER_LIMIT_EMAIL,
+                RECOVER_WINDOW_EMAIL,
+            )
+            .await
+        {
+            tracing::warn!("recover: email rate limited");
+            return Ok(None);
+        }
+
+        Ok(self
+            .payment
+            .active_customer_by_email(email)
+            .await?
+            .map(|(customer, receiver)| {
+                (
+                    receiver,
+                    format!("{}/newevent?customer={customer}", self.base_url),
+                )
+            }))
     }
 
     pub async fn delete_event(&self, id: String, secret: String) -> Result<()> {
@@ -1156,6 +1241,7 @@ mod test {
     use crate::{
         eventsdb::{InMemoryEventsDB, PremiumOrder, event_key},
         pubsub::{PubSubInMemory, PubSubReceiverInMemory},
+        rate_limit::MockRateLimiter,
         viewers::MockViewers,
     };
     use pretty_assertions::{assert_eq, assert_ne};
@@ -1172,6 +1258,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1199,6 +1286,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1230,6 +1318,7 @@ mod test {
             events.clone(),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1275,6 +1364,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1304,6 +1394,7 @@ mod test {
             eventdb.clone(),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1335,6 +1426,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1395,6 +1487,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1425,6 +1518,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1460,6 +1554,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1552,6 +1647,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1628,6 +1724,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1682,6 +1779,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1738,6 +1836,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1842,6 +1941,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1899,5 +1999,134 @@ mod test {
             .unwrap();
 
         assert_eq!(request.tag.unwrap(), TagId(0))
+    }
+
+    /// Stands in for Stripe: `sub@example.com` has an active subscription, `old@example.com`
+    /// a canceled one. Both are stored with different casing than requested.
+    async fn fake_stripe() -> String {
+        use axum::{
+            Json, Router,
+            extract::{Path, Query},
+            routing::get,
+        };
+        use stripe::{Customer, Expandable, List, Subscription, SubscriptionStatus};
+
+        fn customer(id: &str, email: &str, status: SubscriptionStatus) -> Customer {
+            Customer {
+                id: id.parse().unwrap(),
+                email: Some(email.into()),
+                subscriptions: Some(List {
+                    data: vec![Subscription {
+                        id: "sub_1".parse().unwrap(),
+                        status,
+                        customer: Expandable::Id(id.parse().unwrap()),
+                        ..Default::default()
+                    }],
+                    has_more: false,
+                    total_count: None,
+                    url: "/v1/subscriptions".into(),
+                }),
+                ..Default::default()
+            }
+        }
+
+        fn by_id(id: &str) -> Customer {
+            if id == "cus_active" {
+                customer(id, "Sub@example.com", SubscriptionStatus::Active)
+            } else {
+                customer(id, "Old@example.com", SubscriptionStatus::Canceled)
+            }
+        }
+
+        let router = Router::new()
+            .route(
+                "/v1/customers",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let data = match q["email"].as_str() {
+                        "sub@example.com" => vec![by_id("cus_canceled"), by_id("cus_active")],
+                        "old@example.com" => vec![by_id("cus_canceled")],
+                        _ => Vec::new(),
+                    };
+                    Json(List {
+                        data,
+                        has_more: false,
+                        total_count: None,
+                        url: "/v1/customers".into(),
+                    })
+                }),
+            )
+            .route(
+                "/v1/customers/:id",
+                get(|Path(id): Path<String>| async move { Json(by_id(&id)) }),
+            );
+
+        let server =
+            axum::Server::bind(&([127, 0, 0, 1], 0).into()).serve(router.into_make_service());
+        let url = format!("http://{}/", server.local_addr());
+        tokio::spawn(server);
+        url
+    }
+
+    fn recover_app(stripe_url: &str, rate_limiter: MockRateLimiter) -> App {
+        App::new(
+            Arc::new(InMemoryEventsDB::default()),
+            Arc::new(PubSubInMemory::default()),
+            Arc::new(MockViewers::new()),
+            Arc::new(rate_limiter),
+            Arc::new(Payment::with_url(stripe_url)),
+            Tracking::default(),
+            String::from("https://site"),
+        )
+    }
+
+    #[tokio::test]
+    async fn test_recover_link_only_for_active_subscription() {
+        let mut limiter = MockRateLimiter::new();
+        limiter.expect_allow().returning(|_, _, _| true);
+        let app = recover_app(&fake_stripe().await, limiter);
+
+        // goes to the stored address, not the submitted one
+        assert_eq!(
+            app.subscription_link("sub@example.com", None)
+                .await
+                .unwrap(),
+            Some((
+                "Sub@example.com".to_string(),
+                "https://site/newevent?customer=cus_active".to_string()
+            ))
+        );
+        assert_eq!(
+            app.subscription_link("old@example.com", None)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            app.subscription_link("unknown@example.com", None)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn test_recover_link_rate_limited() {
+        let stripe = fake_stripe().await;
+        let ip = Some("1.2.3.4".parse().unwrap());
+
+        for blocked in ["recover/ip/", "recover/email/"] {
+            let mut limiter = MockRateLimiter::new();
+            limiter
+                .expect_allow()
+                .returning(move |key, _, _| !key.starts_with(blocked));
+
+            assert_eq!(
+                recover_app(&stripe, limiter)
+                    .subscription_link("sub@example.com", ip)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
     }
 }

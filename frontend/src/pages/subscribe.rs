@@ -1,6 +1,10 @@
 use serde::Deserialize;
-use shared::{SubscriptionCheckout, SubscriptionResponse, SubscriptionUrlResponse};
-use yew::{prelude::*, suspense::use_future_with};
+use shared::{
+    CreateEventValidation, SubscriptionCheckout, SubscriptionResponse, SubscriptionUrlResponse,
+};
+use wasm_bindgen::UnwrapThrowExt;
+use web_sys::HtmlInputElement;
+use yew::{platform::spawn_local, prelude::*, suspense::use_future_with};
 use yew_router::hooks::use_location;
 
 use super::BASE_API;
@@ -21,8 +25,8 @@ pub fn Subscribe() -> Html {
         .unwrap_or_default();
 
     // Stripe sends existing subscribers back with their email; it proves nothing, so only
-    // use it to pick the message
-    let returning_subscriber = params.customer_email.is_some();
+    // use it to pick the message and prefill the form
+    let customer_email = params.customer_email;
     let checkout = params.checkout.map(SubscriptionCheckout::CheckoutId);
 
     // State for subscription URL response
@@ -52,7 +56,9 @@ pub fn Subscribe() -> Html {
         }
     });
 
-    if checkout.is_none() && returning_subscriber {
+    if checkout.is_none()
+        && let Some(email) = customer_email
+    {
         let portal_url = url_response
             .as_ref()
             .and_then(|res| res.as_ref().ok())
@@ -63,10 +69,9 @@ pub fn Subscribe() -> Html {
                 <div class="title">{"You already have a subscription"}</div>
                 <div class="instructions">
                     {"Use the URL you saved when subscribing to create premium events. "}
-                    {"If you lost it, please "}
-                    <a href="mailto:mail@live-ask.com">{"contact us"}</a>
-                    {" from your subscription email address."}
+                    {"If you lost it, we can email it to you."}
                 </div>
+                <RecoverLink {email} />
                 if let Some(portal_url) = portal_url {
                     <a href={portal_url}>
                         <button class="button-red">{"Manage Subscription"}</button>
@@ -89,6 +94,12 @@ pub fn Subscribe() -> Html {
                             <button class="button-red">{"Manage Subscription"}</button>
                         </a>
                     }
+                    <div class="subscribe-success">
+                        <div class="instructions">
+                            {"Already subscribed but lost your link? We can email it to you."}
+                        </div>
+                        <RecoverLink />
+                    </div>
                 </>
             },
             Some(Err(e)) => html! {
@@ -152,5 +163,93 @@ pub fn Subscribe() -> Html {
                 }
             }
         </>
+    }
+}
+
+#[derive(Properties, PartialEq, Eq)]
+struct RecoverLinkProps {
+    #[prop_or_default]
+    email: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoverState {
+    Idle,
+    Sending,
+    Sent,
+    Failed,
+}
+
+#[function_component]
+fn RecoverLink(props: &RecoverLinkProps) -> Html {
+    let email = use_state(|| props.email.clone());
+    let state = use_state(|| RecoverState::Idle);
+
+    let trimmed = email.trim().to_string();
+    let valid = !trimmed.is_empty() && CreateEventValidation::check_email(&trimmed).is_none();
+
+    let oninput = {
+        let email = email.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: HtmlInputElement = e.target_dyn_into().unwrap_throw();
+            email.set(input.value());
+        })
+    };
+
+    let onsubmit = {
+        let state = state.clone();
+        Callback::from(move |e: SubmitEvent| {
+            e.prevent_default();
+
+            let state = state.clone();
+            let email = trimmed.clone();
+            state.set(RecoverState::Sending);
+
+            spawn_local(async move {
+                state.set(match fetch::subscription_recover(BASE_API, email).await {
+                    Ok(()) => RecoverState::Sent,
+                    Err(e) => {
+                        log::error!("recover error: {e}");
+                        RecoverState::Failed
+                    }
+                });
+            });
+        })
+    };
+
+    if *state == RecoverState::Sent {
+        return html! {
+            <div class="instructions" data-testid="recover-sent">
+                {"If you have a subscription, we've sent you a link. Please also check your spam folder."}
+            </div>
+        };
+    }
+
+    html! {
+        <form {onsubmit}>
+            <div class="input-box">
+                <input
+                    data-testid="recover-email"
+                    type="email"
+                    name="email"
+                    placeholder="subscription email"
+                    value={(*email).clone()}
+                    maxlength="100"
+                    required=true
+                    {oninput}
+                />
+            </div>
+            if *state == RecoverState::Failed {
+                <div class="instructions">{"Something went wrong, please try again."}</div>
+            }
+            <button
+                data-testid="recover-submit"
+                type="submit"
+                class="button-red"
+                disabled={!valid || *state == RecoverState::Sending}
+            >
+                {"Email me my link"}
+            </button>
+        </form>
     }
 }
