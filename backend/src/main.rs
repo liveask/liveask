@@ -214,7 +214,7 @@ async fn dynamo_client() -> Result<aws_sdk_dynamodb::Client> {
 
         config
             .credentials_provider(Credentials::new("aid", "sid", None, None, "local"))
-            .region(aws_sdk_dynamodb::config::Region::new(""))
+            .region(aws_sdk_dynamodb::config::Region::new("local"))
             .endpoint_url(&url)
     } else {
         config
