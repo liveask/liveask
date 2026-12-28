@@ -12,7 +12,7 @@ async-stripe = { version = "0.41", default-features = false, features = [
   "billing",
   "checkout",
   "connect",
-  "runtime-tokio-hyper",
+  "runtime-tokio-hyper-rustls",
   "stream",
   "webhook-events",
 ] }
@@ -24,15 +24,28 @@ aws-smithy-http = "0.60"
 axum = { version = "0.6", features = ["ws"] }
 axum-prometheus = "0.4"
 chrono = { workspace = true }
-ezlime-rs = "0.2"
+ezlime-rs = "0.3"
 futures-util = "0.3"
 handlebars = { workspace = true }
 hex = "0.4"
 jsonwebtoken = "9"
 posthog-core = { git = "https://github.com/rivet-gg/posthog-rs.git", rev = "fa4d39a" }
 rand = { version = "0.8", features = ["min_const_gen"] }
-reqwest = { version = "0.11", features = ["json"] }
-sentry = { version = "0.31", features = ["tower", "tower-http", "tracing"] }
+reqwest = { version = "0.11", default-features = false, features = [
+  "json",
+  "rustls-tls",
+] }
+# TLS comes from our `reqwest` features; sentry's own `rustls` feature duplicates rustls
+sentry = { version = "0.31", default-features = false, features = [
+  "backtrace",
+  "contexts",
+  "debug-images",
+  "panic",
+  "reqwest",
+  "tower",
+  "tower-http",
+  "tracing",
+] }
 serde = { workspace = true }
 serde_dynamo = { version = "4.2", default-features = false, features = [
   "aws-sdk-dynamodb+1",
