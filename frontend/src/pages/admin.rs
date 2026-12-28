@@ -192,7 +192,7 @@ fn request_user_info(link: &html::Scope<AdminLogin>) {
     link.send_future(async move {
         match fetch::fetch_user(BASE_API).await {
             Err(res) => {
-                log::error!("fetch_user error: {:?}", res);
+                log::error!("fetch_user error: {res:?}");
                 Msg::UserInfoResult(GetUserInfo { user: None })
             }
             Ok(res) => Msg::UserInfoResult(res),
@@ -203,7 +203,7 @@ fn request_user_info(link: &html::Scope<AdminLogin>) {
 fn request_logout(link: &html::Scope<AdminLogin>) {
     link.send_future(async move {
         if let Err(res) = fetch::admin_logout(BASE_API).await {
-            log::error!("admin_logout error: {:?}", res);
+            log::error!("admin_logout error: {res:?}");
         }
 
         Msg::UserInfoResult(GetUserInfo { user: None })
