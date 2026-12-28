@@ -87,7 +87,7 @@ impl Component for NewEvent {
                     match res {
                         Ok(e) => Msg::CreatedResult(Some(e)),
                         Err(e) => {
-                            log::error!("create error: {}", e);
+                            log::error!("create error: {e}");
                             Msg::CreatedResult(None)
                         }
                     }

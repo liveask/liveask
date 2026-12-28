@@ -73,7 +73,7 @@ fn PaymentOverlay(props: &PaymentOverlayProps) -> Html {
                         open.set(false);
                     }
                     Ok(EventUpgradeResponse::Redirect { url }) => {
-                        log::info!("redirect to: {}", url);
+                        log::info!("redirect to: {url}");
                         gloo_utils::window().location().assign(&url).unwrap_throw();
                     }
                     Ok(EventUpgradeResponse::AdminUpgrade) => {

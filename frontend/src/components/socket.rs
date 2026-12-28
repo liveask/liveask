@@ -138,7 +138,7 @@ impl EventSocket {
             wasm_sockets::EventClient::new(&url).expect_throw("error creating websocket");
 
         client.set_on_error(Some(Box::new(move |error| {
-            log::error!("<EventSocket> on_error: {:#?}", error);
+            log::error!("<EventSocket> on_error: {error:#?}");
         })));
         client.set_on_connection(Some(Box::new(
             move |_client: &wasm_sockets::EventClient| {
@@ -155,8 +155,7 @@ impl EventSocket {
                     ws_msg_callback.emit(txt);
                 } else {
                     log::error!(
-                        "<EventSocket> error: unexpected messages type: {:?}",
-                        message
+                        "<EventSocket> error: unexpected messages type: {message:?}"
                     );
                 }
             },
