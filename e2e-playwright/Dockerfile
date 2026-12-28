@@ -14,9 +14,8 @@ ARG TRUNK_VERSION=0.21.14
 ########################  Stage 1 — build FE dist + backend binary  ########################
 FROM rust:1-bookworm AS builder
 
-# openssl for reqwest(native-tls); pkg-config to find it
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      pkg-config libssl-dev ca-certificates curl \
+      ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 # wasm target + Trunk (pinned to the repo's version). uname -m -> aarch64|x86_64 matches release assets.
@@ -53,9 +52,9 @@ RUN cargo build -p liveask-server \
 ########################  Stage 2 — runtime (Playwright + browsers)  ########################
 FROM mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-jammy AS runtime
 
-# Runtime libs the server links against (browsers/fonts already in the Playwright image).
+# Runtime tools (browsers/fonts already in the Playwright image).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libssl3 ca-certificates curl \
+      ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
