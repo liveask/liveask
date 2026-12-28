@@ -267,7 +267,8 @@ impl App {
                 public_token,
                 mail.clone(),
                 result.data.name.clone(),
-                result.data.short_url.clone(),
+                // spam filters distrust shortened links
+                url.clone(),
                 self.mod_link(&result.tokens),
             );
         }
