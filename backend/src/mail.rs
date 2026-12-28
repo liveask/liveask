@@ -10,7 +10,13 @@ pub struct MailConfig;
 
 const MAIL_TEMPLATE: &str = include_str!("../mail_template.html.hbs");
 const RECOVER_TEMPLATE: &str = include_str!("../recover_template.html.hbs");
-const SENDER: &str = "mail@live-ask.com";
+const SENDER: &str = "Live-Ask <mail@live-ask.com>";
+
+pub struct Mail {
+    pub subject: &'static str,
+    pub html: String,
+    pub text: String,
+}
 
 impl MailConfig {
     pub const fn new() -> Self {
@@ -21,17 +27,30 @@ impl MailConfig {
         event_name: &str,
         public_link: &str,
         mod_link: &str,
-    ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let mut hb = Handlebars::new();
-        hb.register_template_string("template", MAIL_TEMPLATE)?;
+    ) -> Result<Mail, handlebars::RenderError> {
+        let html = Handlebars::new().render_template(
+            MAIL_TEMPLATE,
+            &HashMap::from([
+                ("event_name", event_name),
+                ("public_link", public_link),
+                ("mod_link", mod_link),
+            ]),
+        )?;
 
-        let mut data: HashMap<&str, &str> = HashMap::with_capacity(3);
-        data.insert("event_name", event_name);
-        data.insert("short_link", public_link);
-        data.insert("mod_link", mod_link);
-        let content = hb.render("template", &data)?;
+        let text = format!(
+            "Your event \"{event_name}\" is ready\n\n\
+            Share this link with your participants:\n{public_link}\n\n\
+            Use this link to moderate your event. Keep it private: anyone who has it can moderate.\n{mod_link}\n\n\
+            Free events are valid for 7 days, upgrading removes this limit. \
+            Any number of people can join, ask questions and vote.\n\n\
+            Your Live-Ask team\n"
+        );
 
-        Ok(content)
+        Ok(Mail {
+            subject: "Your Live-Ask event",
+            html,
+            text,
+        })
     }
 
     #[instrument(err, skip(self, mod_link))]
@@ -45,19 +64,32 @@ impl MailConfig {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         tracing::info!("mail::send_mail: {event_id}");
 
-        let content = Self::create_mail(&event_name, &public_link, &mod_link)?;
+        let mail = Self::create_mail(&event_name, &public_link, &mod_link)?;
 
         let client = aws_ses_client().await?;
-        let response =
-            ses::send_message(&client, &[receiver], "New Event Created", &content, SENDER).await?;
+        let response = ses::send_message(&client, &[receiver], &mail, SENDER).await?;
 
         tracing::info!("mail sent response: {:?}", response);
 
         Ok(())
     }
 
-    fn create_recover_mail(link: &str) -> Result<String, handlebars::RenderError> {
-        Handlebars::new().render_template(RECOVER_TEMPLATE, &HashMap::from([("link", link)]))
+    fn create_recover_mail(link: &str) -> Result<Mail, handlebars::RenderError> {
+        let html = Handlebars::new()
+            .render_template(RECOVER_TEMPLATE, &HashMap::from([("link", link)]))?;
+
+        let text = format!(
+            "Your Live-Ask subscription link\n\n\
+            Use this link to create premium events with your subscription:\n{link}\n\n\
+            Keep it private: anyone who has it can create events with your subscription.\n\n\
+            If you did not request this email, you can ignore it.\n"
+        );
+
+        Ok(Mail {
+            subject: "Your Live-Ask subscription link",
+            html,
+            text,
+        })
     }
 
     // skip_all: receiver and link must stay out of logs
@@ -67,17 +99,10 @@ impl MailConfig {
         receiver: String,
         link: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let content = Self::create_recover_mail(link)?;
+        let mail = Self::create_recover_mail(link)?;
 
         let client = aws_ses_client().await?;
-        ses::send_message(
-            &client,
-            &[receiver],
-            "Your Live-Ask subscription link",
-            &content,
-            SENDER,
-        )
-        .await?;
+        ses::send_message(&client, &[receiver], &mail, SENDER).await?;
 
         tracing::info!("recover mail sent");
 
@@ -95,8 +120,40 @@ mod test {
         // handlebars escapes `=`, mail clients decode it again
         let link = "https://site/newevent?customer&#x3D;cus_1";
         assert!(
-            mail.contains(&format!("<a href=\"{link}\">{link}</a>")),
-            "{mail}"
+            mail.html
+                .contains(&format!("<a href=\"{link}\">{link}</a>")),
+            "{}",
+            mail.html
         );
+        assert!(
+            mail.text
+                .contains("\nhttps://site/newevent?customer=cus_1\n"),
+            "{}",
+            mail.text
+        );
+    }
+
+    #[test]
+    fn event_mail_contains_name_and_links() {
+        let mail = MailConfig::create_mail(
+            "Q&A <b>",
+            "https://site/event/1",
+            "https://site/eventmod/1/2",
+        )
+        .unwrap();
+
+        // only the html part may be escaped
+        assert!(mail.html.contains("Q&amp;A &lt;b&gt;"), "{}", mail.html);
+        assert!(mail.text.contains("\"Q&A <b>\""), "{}", mail.text);
+
+        for link in ["https://site/event/1", "https://site/eventmod/1/2"] {
+            assert!(
+                mail.html
+                    .contains(&format!("<a href=\"{link}\">{link}</a>")),
+                "{}",
+                mail.html
+            );
+            assert!(mail.text.contains(&format!("\n{link}\n")), "{}", mail.text);
+        }
     }
 }
