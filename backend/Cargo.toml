@@ -28,7 +28,7 @@ ezlime-rs = "0.3"
 futures-util = "0.3"
 handlebars = { workspace = true }
 hex = "0.4"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "10.3", features = ["aws_lc_rs"] }
 posthog-core = { git = "https://github.com/rivet-gg/posthog-rs.git", rev = "fa4d39a" }
 rand = { version = "0.8", features = ["min_const_gen"] }
 reqwest = { version = "0.11", default-features = false, features = [
