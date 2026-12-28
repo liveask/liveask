@@ -112,6 +112,10 @@ pub fn Subscribe() -> Html {
                     <div style="margin-top: 20px; color: #666; font-size: 12px;">
                         {format!("Error: {}", e)}
                     </div>
+                    <div class="instructions">
+                        {"Already subscribed but lost your link? We can email it to you."}
+                    </div>
+                    <RecoverLink />
                 </div>
             },
         };
@@ -220,7 +224,10 @@ fn RecoverLink(props: &RecoverLinkProps) -> Html {
     if *state == RecoverState::Sent {
         return html! {
             <div class="instructions" data-testid="recover-sent">
-                {"If you have a subscription, we've sent you a link. Please also check your spam folder."}
+                {"If you have a subscription, we've sent you a link. Please also check your spam folder. "}
+                {"If nothing arrives, please "}
+                <a href="mailto:mail@live-ask.com">{"contact us"}</a>
+                {" from your subscription email address."}
             </div>
         };
     }

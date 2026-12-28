@@ -45,3 +45,14 @@ impl RateLimiter for RedisRateLimiter {
         }
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[tokio::test]
+    async fn fails_closed_without_redis() {
+        let pool = crate::redis_pool::create_pool("redis://127.0.0.1:1").unwrap();
+        assert!(!RedisRateLimiter::new(pool).allow("key", 10, 60).await);
+    }
+}

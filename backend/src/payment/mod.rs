@@ -6,13 +6,14 @@ use stripe::{
     BillingPortalSession, CheckoutSession, CheckoutSessionId, CheckoutSessionMode,
     CheckoutSessionPaymentStatus, CheckoutSessionStatus, Client, CreateBillingPortalSession,
     CreateCheckoutSession, CreateCheckoutSessionLineItems, CreateCheckoutSessionPaymentIntentData,
-    Customer, CustomerId, ListCustomers, ListPaymentLinks, ListProducts, ListSubscriptions,
+    Customer, CustomerId, CustomerSearchParams, ListPaymentLinks, ListProducts, ListSubscriptions,
     PaymentLink, Subscription, SubscriptionStatus,
 };
 use tracing::instrument;
 
 pub use self::error::PaymentError;
 use self::error::PaymentResult;
+use crate::utils::normalize_email;
 
 #[derive(Clone)]
 pub struct Payment {
@@ -43,6 +44,11 @@ impl Payment {
             ..Self::default()
         }
     }
+}
+
+fn email_query(email: &str) -> String {
+    let escaped = email.replace('\\', r"\\").replace('"', r#"\""#);
+    format!("email:\"{escaped}\"")
 }
 
 impl Payment {
@@ -225,20 +231,24 @@ impl Payment {
     /// Id and stored email of the subscribed customer using `email`.
     ///
     /// An email proves nothing: only send the result to the stored address, never return it
-    /// to a caller.
+    /// to a caller. With several subscribed customers any one of them is returned.
     #[instrument(skip_all)]
     pub async fn active_customer_by_email(
         &self,
         email: &str,
     ) -> PaymentResult<Option<(String, String)>> {
-        let params = ListCustomers {
-            email: Some(email),
+        let email = normalize_email(email);
+
+        // search ignores case, unlike the email filter of list
+        let params = CustomerSearchParams {
+            query: email_query(&email),
             limit: Some(100),
             ..Default::default()
         };
 
-        for customer in Customer::list(&self.client, &params).await?.data {
-            let Some(stored_email) = customer.email else {
+        for customer in Customer::search(&self.client, params).await?.data {
+            // search also returns partial matches
+            let Some(stored_email) = customer.email.filter(|e| normalize_email(e) == email) else {
                 continue;
             };
 
@@ -411,5 +421,20 @@ mod tests {
             Some(CheckoutSessionStatus::Open),
             CheckoutSessionPaymentStatus::Paid,
         )));
+    }
+}
+
+#[cfg(test)]
+mod test_email_query {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn escapes_quotes_and_backslashes() {
+        assert_eq!(email_query("a@b.com"), r#"email:"a@b.com""#);
+        assert_eq!(
+            email_query(r#""a\" b"@c.com"#),
+            r#"email:"\"a\\\" b\"@c.com""#
+        );
     }
 }

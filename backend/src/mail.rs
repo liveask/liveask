@@ -55,6 +55,11 @@ impl MailConfig {
 
         Ok(())
     }
+
+    fn create_recover_mail(link: &str) -> Result<String, handlebars::RenderError> {
+        Handlebars::new().render_template(RECOVER_TEMPLATE, &HashMap::from([("link", link)]))
+    }
+
     // skip_all: receiver and link must stay out of logs
     #[instrument(skip_all)]
     pub async fn send_recover_mail(
@@ -62,8 +67,7 @@ impl MailConfig {
         receiver: String,
         link: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let content = Handlebars::new()
-            .render_template(RECOVER_TEMPLATE, &HashMap::from([("link", link)]))?;
+        let content = Self::create_recover_mail(link)?;
 
         let client = aws_ses_client().await?;
         ses::send_message(
@@ -78,5 +82,21 @@ impl MailConfig {
         tracing::info!("recover mail sent");
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn recover_mail_contains_link() {
+        let mail = MailConfig::create_recover_mail("https://site/newevent?customer=cus_1").unwrap();
+        // handlebars escapes `=`, mail clients decode it again
+        let link = "https://site/newevent?customer&#x3D;cus_1";
+        assert!(
+            mail.contains(&format!("<a href=\"{link}\">{link}</a>")),
+            "{mail}"
+        );
     }
 }
