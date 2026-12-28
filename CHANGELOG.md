@@ -7,15 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [2.17.0] - 2026-12-28
+
 ### Added
 * let subscribers recover their premium link by email [#139](https://github.com/liveask/liveask/issues/139)
 
 ### Changed
-* simpler event mail with full links, plain-text version for all mails
+* simpler event mail with full links, plain-text version for all mails [#150](https://github.com/liveask/liveask/pull/150)
 * update dependencies, fixing many known vulnerabilities [#143](https://github.com/liveask/liveask/pull/143)
 * replace openssl with rustls [#144](https://github.com/liveask/liveask/pull/144)
-* update `jsonwebtoken` and e2e npm packages, fixing known vulnerabilities
-* update AWS SDK, fixing known vulnerabilities
+* update `jsonwebtoken` and e2e npm packages, fixing known vulnerabilities [#151](https://github.com/liveask/liveask/pull/151)
+* update AWS SDK, fixing known vulnerabilities [#153](https://github.com/liveask/liveask/pull/153)
 
 ## [2.16.3] - 2026-12-24
 
