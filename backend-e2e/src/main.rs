@@ -408,7 +408,7 @@ mod test {
     use pretty_assertions::assert_eq;
     use reqwest::StatusCode;
     use shared::TEST_EVENT_NAME;
-    use tungstenite::{connect, Message};
+    use tungstenite::{connect, http::StatusCode as WsStatusCode, Message};
 
     #[tokio::test]
     #[tracing_test::traced_test]
@@ -512,7 +512,7 @@ mod test {
         let (mut socket, response) =
             connect(&format!("{}/push/{}", server_socket(), event)).expect("Can't connect");
 
-        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(response.status(), WsStatusCode::SWITCHING_PROTOCOLS);
 
         let msg = socket.read().expect("Error reading message");
         assert_eq!(msg.into_text().unwrap(), "v:1".to_string());
@@ -811,12 +811,12 @@ mod test {
 
         let (mut socket1, resp1) =
             connect(&format!("{}/push/{}", server_socket(), public)).expect("connect 1");
-        assert_eq!(resp1.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(resp1.status(), WsStatusCode::SWITCHING_PROTOCOLS);
         assert_eq!(socket1.read().unwrap().into_text().unwrap(), "v:1");
 
         let (mut _socket2, resp2) =
             connect(&format!("{}/push/{}", server_socket(), public)).expect("connect 2");
-        assert_eq!(resp2.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(resp2.status(), WsStatusCode::SWITCHING_PROTOCOLS);
 
         assert_eq!(socket1.read().unwrap().into_text().unwrap(), "v:2");
     }
@@ -854,7 +854,7 @@ mod test {
         // without the clamp this first frame would be `v:-4`.
         let (mut socket, resp) =
             connect(&format!("{}/push/{}", server_socket(), public)).expect("connect");
-        assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(resp.status(), WsStatusCode::SWITCHING_PROTOCOLS);
         assert_eq!(socket.read().unwrap().into_text().unwrap(), "v:0");
     }
 

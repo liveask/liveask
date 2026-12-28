@@ -17,10 +17,9 @@ async-stripe = { version = "0.41", default-features = false, features = [
   "webhook-events",
 ] }
 async-trait = "0.1"
-aws-config = "1.0"
-aws-sdk-dynamodb = "1.2"
-aws-sdk-ses = "1.2"
-aws-smithy-http = "0.60"
+aws-config = "1.15"
+aws-sdk-dynamodb = "1.145"
+aws-sdk-ses = "1.131"
 axum = { version = "0.6", features = ["ws"] }
 axum-prometheus = "0.4"
 chrono = { workspace = true }

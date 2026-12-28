@@ -195,7 +195,7 @@ fn stripe_secret() -> String {
 }
 
 async fn aws_ses_client() -> Result<aws_sdk_ses::Client> {
-    let config = aws_config::defaults(BehaviorVersion::v2024_03_28());
+    let config = aws_config::defaults(BehaviorVersion::v2026_12_14());
 
     let config = config.load().await;
 
@@ -205,7 +205,7 @@ async fn aws_ses_client() -> Result<aws_sdk_ses::Client> {
 async fn dynamo_client() -> Result<aws_sdk_dynamodb::Client> {
     use aws_sdk_dynamodb::Client;
 
-    let config = aws_config::defaults(BehaviorVersion::v2024_03_28());
+    let config = aws_config::defaults(BehaviorVersion::v2026_12_14());
 
     let config = if use_local_db() {
         let url = std::env::var(env::ENV_DB_URL).unwrap_or_else(|_| "http://localhost:8000".into());
@@ -214,7 +214,7 @@ async fn dynamo_client() -> Result<aws_sdk_dynamodb::Client> {
 
         config
             .credentials_provider(Credentials::new("aid", "sid", None, None, "local"))
-            .region(aws_sdk_dynamodb::config::Region::new(""))
+            .region(aws_sdk_dynamodb::config::Region::new("local"))
             .endpoint_url(&url)
     } else {
         config

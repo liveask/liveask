@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * update dependencies, fixing many known vulnerabilities [#143](https://github.com/liveask/liveask/pull/143)
 * replace openssl with rustls [#144](https://github.com/liveask/liveask/pull/144)
 * update `jsonwebtoken` and e2e npm packages, fixing known vulnerabilities
+* update AWS SDK, fixing known vulnerabilities
 
 ## [2.16.3] - 2026-12-24
 
