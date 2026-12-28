@@ -154,9 +154,7 @@ impl EventSocket {
                 if let wasm_sockets::Message::Text(txt) = message {
                     ws_msg_callback.emit(txt);
                 } else {
-                    log::error!(
-                        "<EventSocket> error: unexpected messages type: {message:?}"
-                    );
+                    log::error!("<EventSocket> error: unexpected messages type: {message:?}");
                 }
             },
         )));
