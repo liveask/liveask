@@ -5,7 +5,8 @@ use shared::{
     AddEvent, AddQuestion, EditLike, EventData, EventInfo, EventPasswordRequest,
     EventPasswordResponse, EventUpgradeResponse, GetEventResponse, GetUserInfo, ModEvent,
     ModQuestion, ModRequestPremium, PaymentCapture, QuestionItem, SubscriptionCheckout,
-    SubscriptionResponse, SubscriptionUrlResponse, TagId, UserLogin, VersionInfo,
+    SubscriptionRecover, SubscriptionResponse, SubscriptionUrlResponse, TagId, UserLogin,
+    VersionInfo,
 };
 use std::{
     error::Error,
@@ -245,6 +246,21 @@ pub async fn subscription_url(base_api: &str) -> Result<SubscriptionUrlResponse,
 
     if resp.ok() {
         Ok(resp.json().await?)
+    } else {
+        Err(FetchError::Generic("request failed".into()))
+    }
+}
+
+pub async fn subscription_recover(base_api: &str, email: String) -> Result<(), FetchError> {
+    let url = format!("{base_api}/api/subscription/recover");
+    let body = JsValue::from_str(&serde_json::to_string(&SubscriptionRecover { email })?);
+
+    let request = Request::post(&url).body(body)?;
+    set_content_type_json(&request);
+    let resp = request.send().await?;
+
+    if resp.ok() {
+        Ok(())
     } else {
         Err(FetchError::Generic("request failed".into()))
     }

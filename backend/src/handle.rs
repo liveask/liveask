@@ -1,10 +1,11 @@
 use axum::{
     Extension, Json,
     extract::{Path, State, WebSocketUpgrade, ws::WebSocket},
-    http::{HeaderMap, HeaderName, header},
+    http::{HeaderMap, HeaderName, StatusCode, header},
     response::{AppendHeaders, Html, IntoResponse},
 };
 use shared::{EventPasswordResponse, Semver, VersionInfo};
+use std::net::IpAddr;
 use tracing::instrument;
 
 use crate::{
@@ -213,6 +214,33 @@ pub async fn subscription_handler(
     Ok(Json(app.subscription_checkout(payload).await?))
 }
 
+// skip_all: the payload is the subscriber's email (PII)
+#[instrument(skip_all)]
+pub async fn subscription_recover_handler(
+    State(app): State<SharedApp>,
+    headers: HeaderMap,
+    Json(payload): Json<shared::SubscriptionRecover>,
+) -> std::result::Result<impl IntoResponse, InternalError> {
+    app.recover_subscription(&payload.email, client_ip(&headers))?;
+
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Only the last entry is set by our load balancer; clients can fake the ones before it.
+fn client_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()?
+        .to_str()
+        .ok()?
+        .rsplit(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 #[instrument(skip(app))]
 pub async fn subscription_url_handler(
     State(app): State<SharedApp>,
@@ -246,6 +274,7 @@ mod test_db_conflicts {
     use super::*;
     use crate::eventsdb::{ApiEventInfo, EventEntry, EventsDB};
     use crate::payment::Payment;
+    use crate::rate_limit::MockRateLimiter;
     use crate::tracking::Tracking;
     use crate::utils::timestamp_now;
     use crate::viewers::MockViewers;
@@ -293,6 +322,7 @@ mod test_db_conflicts {
             Arc::new(ConflictDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -340,6 +370,7 @@ mod test_db_item_not_found {
         eventsdb::{EventEntry, EventsDB, InMemoryEventsDB},
         payment::Payment,
         pubsub::PubSubInMemory,
+        rate_limit::MockRateLimiter,
         tracking::Tracking,
         viewers::MockViewers,
     };
@@ -378,6 +409,7 @@ mod test_db_item_not_found {
                 Arc::new(ItemNotFoundDB::default()),
                 Arc::new(PubSubInMemory::default()),
                 Arc::new(MockViewers::new()),
+                Arc::new(MockRateLimiter::new()),
                 Arc::new(Payment::default()),
                 Tracking::default(),
                 String::new(),
@@ -416,6 +448,7 @@ mod test_db_item_not_found {
                 events.clone(),
                 Arc::new(PubSubInMemory::default()),
                 Arc::new(MockViewers::new()),
+                Arc::new(MockRateLimiter::new()),
                 Arc::new(Payment::default()),
                 Tracking::default(),
                 String::new(),
@@ -467,6 +500,7 @@ mod test_db_item_not_found {
                 events.clone(),
                 Arc::new(PubSubInMemory::default()),
                 Arc::new(MockViewers::new()),
+                Arc::new(MockRateLimiter::new()),
                 Arc::new(Payment::default()),
                 Tracking::default(),
                 String::new(),
@@ -547,5 +581,75 @@ mod test_db_item_not_found {
             .json();
 
         assert!(!response.flags.contains(EventResponseFlags::WRONG_PASSWORD));
+    }
+}
+
+#[cfg(test)]
+mod test_recover {
+    use super::*;
+    use crate::{
+        app::App, eventsdb::InMemoryEventsDB, payment::Payment, pubsub::PubSubInMemory,
+        rate_limit::MockRateLimiter, tracking::Tracking, viewers::MockViewers,
+    };
+    use axum::{Router, routing::post};
+    use axum_test::TestServer;
+    use pretty_assertions::assert_eq;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn test_recover_response_reveals_nothing() {
+        let mut limiter = MockRateLimiter::new();
+        limiter.expect_allow().returning(|_, _, _| false);
+
+        let app = Arc::new(App::new(
+            Arc::new(InMemoryEventsDB::default()),
+            Arc::new(PubSubInMemory::default()),
+            Arc::new(MockViewers::new()),
+            Arc::new(limiter),
+            Arc::new(Payment::default()),
+            Tracking::default(),
+            String::new(),
+        ));
+        let server = TestServer::new(
+            Router::new()
+                .route("/recover", post(subscription_recover_handler))
+                .with_state(app)
+                .into_make_service(),
+        )
+        .unwrap();
+
+        let recover = |email: &str| {
+            server
+                .post("/recover")
+                .json(&shared::SubscriptionRecover {
+                    email: email.into(),
+                })
+                .expect_failure()
+        };
+
+        for invalid in ["", "  ", "nope", "a@b"] {
+            assert_eq!(recover(invalid).await.status_code(), 400, "{invalid}");
+        }
+
+        let res = server
+            .post("/recover")
+            .json(&shared::SubscriptionRecover {
+                email: " someone@example.com ".into(),
+            })
+            .await;
+        assert_eq!(res.status_code(), 202);
+        assert_eq!(res.text(), "");
+    }
+
+    #[test]
+    fn test_client_ip_uses_last_entry() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(client_ip(&headers), None);
+
+        headers.append("x-forwarded-for", "6.6.6.6, 1.2.3.4".parse().unwrap());
+        assert_eq!(client_ip(&headers), Some([1, 2, 3, 4].into()));
+
+        headers.append("x-forwarded-for", "5.6.7.8".parse().unwrap());
+        assert_eq!(client_ip(&headers), Some([5, 6, 7, 8].into()));
     }
 }

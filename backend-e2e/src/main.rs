@@ -858,6 +858,59 @@ mod test {
         assert_eq!(socket.read().unwrap().into_text().unwrap(), "v:0");
     }
 
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    #[ignore = "reads the server's redis directly; run via `just e2e-test-local`"]
+    async fn test_subscription_recover_counts_requests_per_ip() {
+        let redis_url =
+            std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://localhost:6379".into());
+        let client = redis::Client::open(redis_url).unwrap();
+        let mut con = client.get_async_connection().await.unwrap();
+
+        let key = "ratelimit/recover/ip/203.0.113.7";
+        let _: () = redis::cmd("DEL")
+            .arg(key)
+            .query_async(&mut con)
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            let res = reqwest::Client::new()
+                .post(format!("{}/api/subscription/recover", server_rest()))
+                .header("x-forwarded-for", "6.6.6.6, 203.0.113.7")
+                .json(&shared::SubscriptionRecover {
+                    email: "nobody@example.com".into(),
+                })
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+            assert_eq!(res.text().await.unwrap(), "");
+        }
+
+        // counted in the background, after the response
+        let mut count = None;
+        for _ in 0..50 {
+            count = redis::cmd("GET")
+                .arg(key)
+                .query_async::<_, Option<i64>>(&mut con)
+                .await
+                .unwrap();
+            if count == Some(2) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(count, Some(2));
+
+        let ttl: i64 = redis::cmd("TTL")
+            .arg(key)
+            .query_async(&mut con)
+            .await
+            .unwrap();
+        assert!((1..=3600).contains(&ttl), "ttl: {ttl}");
+    }
+
     // ---------------------------------------------------------------------------------------
     // Controlled-server-only tests.
     //

@@ -15,6 +15,11 @@ export const TID = {
   neweventDesc: 'newevent-desc',
   neweventFinish: 'newevent-finish',
 
+  // Subscribe
+  recoverEmail: 'recover-email',
+  recoverSubmit: 'recover-submit',
+  recoverSent: 'recover-sent',
+
   // Event page — load state + shell
   eventLoadstate: 'event-loadstate', // + data-state = loading | notfound | deleted | loaded
   eventLoaded: 'event-loaded',

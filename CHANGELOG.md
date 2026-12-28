@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+* let subscribers recover their premium link by email [#139](https://github.com/liveask/liveask/issues/139)
+
 ### Changed
 * update dependencies, fixing many known vulnerabilities [#143](https://github.com/liveask/liveask/pull/143)
 * replace openssl with rustls [#144](https://github.com/liveask/liveask/pull/144)

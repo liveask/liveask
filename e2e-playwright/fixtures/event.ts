@@ -101,5 +101,6 @@ export const routes = {
   eventMod: (id: string, secret: string) => `/eventmod/${id}/${secret}`,
   print: (id: string) => `/event/print/${id}`,
   privacy: () => '/privacy',
+  subscribe: () => '/subscribe',
   login: () => '/login',
 };

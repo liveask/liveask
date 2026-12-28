@@ -8,6 +8,7 @@ use shared::{
 };
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{RwLock, mpsc},
+    sync::{RwLock, Semaphore, mpsc},
     task,
     time::{sleep, timeout},
 };
@@ -27,10 +28,11 @@ use crate::{
     error::{InternalError, Result},
     eventsdb::{ApiEventInfo, EventEntry, EventsDB, PremiumOrder},
     mail::MailConfig,
-    payment::Payment,
+    payment::{Payment, PaymentError},
     pubsub::{PubSubPublish, PubSubReceiver},
+    rate_limit::RateLimiter,
     tracking::{EditEvent, Tracking},
-    utils::timestamp_now,
+    utils::{email_fingerprint, timestamp_now},
     viewers::Viewers,
 };
 
@@ -50,6 +52,8 @@ pub struct App {
     shutdown: Arc<AtomicBool>,
     pubsub_publish: Arc<dyn PubSubPublish>,
     viewers: Arc<dyn Viewers>,
+    rate_limiter: Arc<dyn RateLimiter>,
+    recover_slots: Arc<Semaphore>,
     payment: Arc<Payment>,
     tracking: Tracking,
     base_url: String,
@@ -59,6 +63,13 @@ pub struct App {
 
 static NEXT_USER_ID: AtomicUsize = AtomicUsize::new(1);
 
+const RECOVER_LIMIT_IP: i64 = 10;
+const RECOVER_WINDOW_IP: usize = 60 * 60;
+const RECOVER_LIMIT_EMAIL: i64 = 3;
+const RECOVER_WINDOW_EMAIL: usize = 60 * 60 * 24;
+const RECOVER_MAX_TASKS: usize = 32;
+const RECOVER_TIMEOUT: Duration = Duration::from_secs(30);
+
 type OutBoundChannel =
     mpsc::UnboundedSender<std::result::Result<axum::extract::ws::Message, axum::Error>>;
 
@@ -67,6 +78,7 @@ impl App {
         eventsdb: Arc<dyn EventsDB>,
         pubsub_publish: Arc<dyn PubSubPublish>,
         viewers: Arc<dyn Viewers>,
+        rate_limiter: Arc<dyn RateLimiter>,
         payment: Arc<Payment>,
         tracking: Tracking,
         base_url: String,
@@ -82,6 +94,8 @@ impl App {
             mail_config,
             payment,
             viewers,
+            rate_limiter,
+            recover_slots: Arc::new(Semaphore::new(RECOVER_MAX_TASKS)),
             tracking,
             shutdown: Arc::new(AtomicBool::new(false)),
         }
@@ -572,6 +586,93 @@ impl App {
             email,
             portal_url,
         })
+    }
+
+    /// Mails the subscription link to its owner. Runs in the background and reports nothing,
+    /// so neither response nor timing reveals who is subscribed.
+    pub fn recover_subscription(&self, email: &str, ip: Option<IpAddr>) -> Result<()> {
+        let email = email.trim().to_string();
+
+        if email.is_empty() || shared::CreateEventValidation::check_email(&email).is_some() {
+            return Err(InternalError::InvalidEmail);
+        }
+
+        // stay silent: an error here would hint at how long lookups take
+        let Ok(slot) = Arc::clone(&self.recover_slots).try_acquire_owned() else {
+            tracing::info!("recover: too many requests in progress");
+            return Ok(());
+        };
+
+        let app = self.clone();
+
+        tokio::spawn(async move {
+            let _slot = slot;
+
+            if timeout(RECOVER_TIMEOUT, app.send_subscription_link(&email, ip))
+                .await
+                .is_err()
+            {
+                tracing::error!("recover timed out");
+            }
+        });
+
+        Ok(())
+    }
+
+    async fn send_subscription_link(&self, email: &str, ip: Option<IpAddr>) {
+        match self.subscription_link(email, ip).await {
+            Ok(Some((receiver, link))) => {
+                if let Err(e) = self.mail_config.send_recover_mail(receiver, &link).await {
+                    tracing::error!("recover mail send error: {e}");
+                }
+            }
+            Ok(None) => tracing::info!("recover mail not sent"),
+            Err(e) => tracing::error!("recover lookup error: {}", e.kind()),
+        }
+    }
+
+    /// Receiver and link to send for `email`; `None` if not subscribed or rate limited.
+    async fn subscription_link(
+        &self,
+        email: &str,
+        ip: Option<IpAddr>,
+    ) -> std::result::Result<Option<(String, String)>, PaymentError> {
+        let ip = ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+
+        if !self
+            .rate_limiter
+            .allow(
+                &format!("recover/ip/{ip}"),
+                RECOVER_LIMIT_IP,
+                RECOVER_WINDOW_IP,
+            )
+            .await
+        {
+            tracing::info!("recover: ip rate limited");
+            return Ok(None);
+        }
+
+        let Some((customer, receiver)) = self.payment.active_customer_by_email(email).await? else {
+            return Ok(None);
+        };
+
+        // only count actual mails, otherwise others could use up a subscriber's limit
+        if !self
+            .rate_limiter
+            .allow(
+                &format!("recover/email/{}", email_fingerprint(&receiver)),
+                RECOVER_LIMIT_EMAIL,
+                RECOVER_WINDOW_EMAIL,
+            )
+            .await
+        {
+            tracing::info!("recover: email rate limited");
+            return Ok(None);
+        }
+
+        let link = format!("{}/newevent?customer={customer}", self.base_url);
+
+        Ok(Some((receiver, link)))
     }
 
     pub async fn delete_event(&self, id: String, secret: String) -> Result<()> {
@@ -1156,6 +1257,7 @@ mod test {
     use crate::{
         eventsdb::{InMemoryEventsDB, PremiumOrder, event_key},
         pubsub::{PubSubInMemory, PubSubReceiverInMemory},
+        rate_limit::MockRateLimiter,
         viewers::MockViewers,
     };
     use pretty_assertions::{assert_eq, assert_ne};
@@ -1172,6 +1274,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1199,6 +1302,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1230,6 +1334,7 @@ mod test {
             events.clone(),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1275,6 +1380,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1304,6 +1410,7 @@ mod test {
             eventdb.clone(),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1335,6 +1442,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1395,6 +1503,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1425,6 +1534,7 @@ mod test {
             Arc::new(InMemoryEventsDB::default()),
             Arc::new(PubSubInMemory::default()),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1460,6 +1570,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1552,6 +1663,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1628,6 +1740,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1682,6 +1795,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1738,6 +1852,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1842,6 +1957,7 @@ mod test {
             events.clone(),
             Arc::new(pubsub),
             Arc::new(MockViewers::new()),
+            Arc::new(MockRateLimiter::new()),
             Arc::new(Payment::default()),
             Tracking::default(),
             String::new(),
@@ -1899,5 +2015,208 @@ mod test {
             .unwrap();
 
         assert_eq!(request.tag.unwrap(), TagId(0))
+    }
+
+    /// Stands in for Stripe: `sub@example.com` has an active subscription, `old@example.com`
+    /// a canceled one. Like the real search it ignores case and returns partial matches.
+    async fn fake_stripe() -> String {
+        use axum::{
+            Json, Router,
+            extract::{Path, Query},
+            routing::get,
+        };
+        use stripe::{Customer, Expandable, List, SearchList, Subscription, SubscriptionStatus};
+
+        fn customer(id: &str, email: &str, status: SubscriptionStatus) -> Customer {
+            Customer {
+                id: id.parse().unwrap(),
+                email: Some(email.into()),
+                subscriptions: Some(List {
+                    data: vec![Subscription {
+                        id: "sub_1".parse().unwrap(),
+                        status,
+                        customer: Expandable::Id(id.parse().unwrap()),
+                        ..Default::default()
+                    }],
+                    has_more: false,
+                    total_count: None,
+                    url: "/v1/subscriptions".into(),
+                }),
+                ..Default::default()
+            }
+        }
+
+        fn by_id(id: &str) -> Customer {
+            match id {
+                "cus_active" => customer(id, "Sub@example.com", SubscriptionStatus::Active),
+                "cus_partial" => customer(id, "x.sub@example.com", SubscriptionStatus::Active),
+                "cus_canceled" => customer(id, "sub@example.com", SubscriptionStatus::Canceled),
+                _ => customer(id, "Old@example.com", SubscriptionStatus::Canceled),
+            }
+        }
+
+        let router = Router::new()
+            .route(
+                "/v1/customers/search",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let ids: &[&str] = match q["query"].to_lowercase().as_str() {
+                        r#"email:"sub@example.com""# => {
+                            &["cus_partial", "cus_canceled", "cus_active"]
+                        }
+                        r#"email:"old@example.com""# => &["cus_old"],
+                        r#"email:"partial@example.com""# => &["cus_partial"],
+                        _ => &[],
+                    };
+                    Json(SearchList {
+                        object: "search_result".into(),
+                        data: ids.iter().map(|id| by_id(id)).collect(),
+                        url: "/v1/customers/search".into(),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                "/v1/customers/:id",
+                get(|Path(id): Path<String>| async move { Json(by_id(&id)) }),
+            );
+
+        let server =
+            axum::Server::bind(&([127, 0, 0, 1], 0).into()).serve(router.into_make_service());
+        let url = format!("http://{}/", server.local_addr());
+        tokio::spawn(server);
+        url
+    }
+
+    fn recover_app(stripe_url: &str, rate_limiter: MockRateLimiter) -> App {
+        App::new(
+            Arc::new(InMemoryEventsDB::default()),
+            Arc::new(PubSubInMemory::default()),
+            Arc::new(MockViewers::new()),
+            Arc::new(rate_limiter),
+            Arc::new(Payment::with_url(stripe_url)),
+            Tracking::default(),
+            String::from("https://site"),
+        )
+    }
+
+    type Hits = Arc<std::sync::Mutex<Vec<(String, i64, usize)>>>;
+
+    /// Records all hits and blocks keys starting with `blocked`.
+    fn recording_limiter(blocked: Option<&'static str>) -> (MockRateLimiter, Hits) {
+        let hits = Hits::default();
+        let mut limiter = MockRateLimiter::new();
+        limiter.expect_allow().returning({
+            let hits = hits.clone();
+            move |key, limit, window| {
+                hits.lock().unwrap().push((key.to_string(), limit, window));
+                blocked.is_none_or(|blocked| !key.starts_with(blocked))
+            }
+        });
+        (limiter, hits)
+    }
+
+    #[tokio::test]
+    async fn test_recover_link_ignores_case_and_limits_stored_email() {
+        let stripe = fake_stripe().await;
+
+        for email in ["sub@example.com", "SUB@Example.com"] {
+            let (limiter, hits) = recording_limiter(None);
+
+            // goes to the stored address, not the submitted one
+            assert_eq!(
+                recover_app(&stripe, limiter)
+                    .subscription_link(email, Some([1, 2, 3, 4].into()))
+                    .await
+                    .unwrap(),
+                Some((
+                    "Sub@example.com".to_string(),
+                    "https://site/newevent?customer=cus_active".to_string()
+                ))
+            );
+            assert_eq!(
+                *hits.lock().unwrap(),
+                vec![
+                    ("recover/ip/1.2.3.4".to_string(), 10, 3600),
+                    (
+                        format!("recover/email/{}", email_fingerprint("sub@example.com")),
+                        3,
+                        86400
+                    ),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_recover_without_mail_keeps_email_limit() {
+        let stripe = fake_stripe().await;
+        let ip_hit = vec![("recover/ip/unknown".to_string(), 10, 3600)];
+
+        for email in [
+            "old@example.com",
+            "unknown@example.com",
+            "partial@example.com",
+        ] {
+            let (limiter, hits) = recording_limiter(None);
+            let link = recover_app(&stripe, limiter)
+                .subscription_link(email, None)
+                .await
+                .unwrap();
+            assert_eq!(link, None, "{email}");
+            assert_eq!(*hits.lock().unwrap(), ip_hit, "{email}");
+        }
+
+        let (limiter, hits) = recording_limiter(None);
+        recover_app("http://127.0.0.1:1/", limiter)
+            .subscription_link("sub@example.com", None)
+            .await
+            .unwrap_err();
+        assert_eq!(*hits.lock().unwrap(), ip_hit);
+    }
+
+    #[tokio::test]
+    async fn test_recover_link_rate_limited() {
+        let stripe = fake_stripe().await;
+
+        for blocked in ["recover/ip/", "recover/email/"] {
+            let (limiter, _) = recording_limiter(Some(blocked));
+
+            assert_eq!(
+                recover_app(&stripe, limiter)
+                    .subscription_link("sub@example.com", None)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_recover_tasks_are_bounded_and_time_out() {
+        #[derive(Default)]
+        struct HangingLimiter(AtomicUsize);
+
+        #[async_trait]
+        impl RateLimiter for HangingLimiter {
+            async fn allow(&self, _: &str, _: i64, _: usize) -> bool {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                std::future::pending().await
+            }
+        }
+
+        let limiter = Arc::new(HangingLimiter::default());
+        let mut app = recover_app("http://127.0.0.1:1/", MockRateLimiter::new());
+        app.rate_limiter = limiter.clone();
+
+        for _ in 0..RECOVER_MAX_TASKS + 5 {
+            app.recover_subscription("sub@example.com", None).unwrap();
+        }
+
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(limiter.0.load(Ordering::Relaxed), RECOVER_MAX_TASKS);
+        assert_eq!(app.recover_slots.available_permits(), 0);
+
+        sleep(RECOVER_TIMEOUT).await;
+        assert_eq!(app.recover_slots.available_permits(), RECOVER_MAX_TASKS);
     }
 }
