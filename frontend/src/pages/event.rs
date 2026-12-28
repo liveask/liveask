@@ -121,7 +121,7 @@ impl Component for Event {
             .unwrap_or_default();
 
         if let Some(token) = &query_params.paypal_token {
-            log::info!("paypal-token: {}", token);
+            log::info!("paypal-token: {token}");
         }
 
         let events = event_context(ctx)
@@ -284,7 +284,7 @@ fn request_toggle_hide(
             screened: !item.screening,
         };
         if let Err(res) = fetch::mod_question(BASE_API, event, secret, item.id, modify).await {
-            log::error!("hide error: {}", res);
+            log::error!("hide error: {res}");
         }
 
         Msg::QuestionUpdated(item.id)
@@ -1034,7 +1034,7 @@ impl Event {
 
                     let id = stripped_msg.parse::<i64>().unwrap_throw();
 
-                    log::info!("received question update: {}", id);
+                    log::info!("received question update: {id}");
 
                     let found = self
                         .state
@@ -1043,7 +1043,7 @@ impl Event {
                         .is_some_and(|e| e.info.questions.iter().any(|q| q.id == id));
 
                     if !found {
-                        log::info!("new question: {}", id);
+                        log::info!("new question: {id}");
                         self.dispatch
                             .reduce(|old| (*old).clone().set_new_question(Some(id)).into());
                         self.state = self.dispatch.get();
@@ -1051,7 +1051,7 @@ impl Event {
 
                     true
                 } else if msg.starts_with("v:") {
-                    log::debug!("received viewer update: {}", msg);
+                    log::debug!("received viewer update: {msg}");
 
                     let viewers = msg
                         .split(':')
@@ -1065,7 +1065,7 @@ impl Event {
 
                     false
                 } else {
-                    log::error!("unknown push msg: {msg}",);
+                    log::error!("unknown push msg: {msg}");
                     true
                 };
 
