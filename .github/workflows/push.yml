@@ -230,22 +230,33 @@ jobs:
           -u liveask \
           -p ${{ secrets.DOCKER_PASSWORD }}
       - name: Publish Docker image
+        # Argo CD deploys whatever `:beta` points to, so push it last.
         run: |
-          echo "${GITHUB_SHA:0:7}"
-          docker push liveask/server
-          docker tag liveask/server liveask/server:beta
-          docker tag liveask/server:beta liveask/server:${GITHUB_SHA:0:7}
+          SHA="${GITHUB_SHA:0:7}"
+          echo "$SHA"
+          docker tag liveask/server:latest "liveask/server:$SHA"
+          docker tag liveask/server:latest liveask/server:beta
+          docker push "liveask/server:$SHA"
+          docker push liveask/server:latest
           docker push liveask/server:beta
-          docker push liveask/server:${GITHUB_SHA:0:7}
-      - name: Setup kubeconfig
+      - name: Wait for the new version on beta
+        # The jobs after this one need the new backend. Several matches in a row,
+        # because two servers answer and one can still be the old version.
+        timeout-minutes: 20
         run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
-          chmod 600 ~/.kube/config
-      - name: Update deployment
-        run: |
-          kubectl -n labeta patch deployment server \
-            --patch '{"spec":{"template":{"spec":{"containers":[{"name":"server","image":"liveask/server:'${GITHUB_SHA:0:7}'"}]}}}}'
+          SHA="${GITHUB_SHA:0:7}"
+          hits=0
+          while [ "$hits" -lt 10 ]; do
+            live=$(curl -sf -m 5 https://beta.www.live-ask.com/api/version | jq -r .gitHash || true)
+            if [ "$live" = "$SHA" ]; then
+              hits=$((hits + 1))
+              sleep 1
+            else
+              echo "beta runs '$live', waiting for $SHA"
+              hits=0
+              sleep 10
+            fi
+          done
       - name: Set short git SHA
         id: vars
         run: echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
